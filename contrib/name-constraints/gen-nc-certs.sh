@@ -32,7 +32,13 @@
 set -euo pipefail
 
 OUT="${1:-$(dirname "$(readlink -f "$BASH_SOURCE")")/out}"
-rm -rf "$OUT"; mkdir -p "$OUT"
+case "$OUT" in
+    ""|"/"|"$HOME"|"$PWD")
+        echo "gen-nc-certs.sh: refusing unsafe output directory: $OUT" >&2
+        exit 2
+        ;;
+esac
+rm -rf -- "$OUT"; mkdir -p -- "$OUT"
 cd "$OUT"
 
 # Validity window straddles the nctest_time used by the self-test.

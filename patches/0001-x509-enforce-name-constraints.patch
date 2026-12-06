@@ -1,5 +1,5 @@
 diff --git a/src/crypto/x509.c b/src/crypto/x509.c
-index 6a3fe423b..f16e689ca 100644
+index 6a3fe42..151da7b 100644
 --- a/src/crypto/x509.c
 +++ b/src/crypto/x509.c
 @@ -124,6 +124,14 @@ FILE_SECBOOT ( PERMITTED );
@@ -17,7 +17,7 @@ index 6a3fe423b..f16e689ca 100644
  
  /**
   * Free X.509 certificate
-@@ -763,6 +771,129 @@ static int x509_parse_subject_alt_name ( struct x509_certificate *cert,
+@@ -763,6 +771,171 @@ static int x509_parse_subject_alt_name ( struct x509_certificate *cert,
  	return 0;
  }
  
@@ -42,11 +42,17 @@ index 6a3fe423b..f16e689ca 100644
 +					   const struct asn1_cursor *subtrees ){
 +	struct asn1_cursor list;
 +	struct asn1_cursor subtree;
++	struct asn1_cursor base;
 +	unsigned int type;
 +	int rc;
 +
++	if ( subtrees->len == 0 ) {
++		DBGC ( cert, "X509 %p has empty GeneralSubtrees\n", cert );
++		return -EINVAL;
++	}
++
 +	memcpy ( &list, subtrees, sizeof ( list ) );
-+	for ( ; list.len ; asn1_skip_any ( &list ) ) {
++	while ( list.len ) {
 +
 +		/* Enter GeneralSubtree */
 +		memcpy ( &subtree, &list, sizeof ( subtree ) );
@@ -56,18 +62,37 @@ index 6a3fe423b..f16e689ca 100644
 +			return rc;
 +		}
 +
-+		/* Check the base name type */
++		/* Check the base name type and structure */
 +		type = asn1_type ( &subtree );
++		memcpy ( &base, &subtree, sizeof ( base ) );
 +		switch ( type ) {
 +		case X509_GENERAL_NAME_DNS :
++			if ( ( rc = asn1_enter ( &base, type ) ) != 0 )
++				return rc;
++			if ( ( base.len > 0 ) &&
++			     ( memchr ( base.data, '\0', base.len ) != NULL ) ) {
++				DBGC ( cert, "X509 %p has NUL in dNSName "
++				       "constraint\n", cert );
++				return -EINVAL;
++			}
++			break;
 +		case X509_GENERAL_NAME_IP :
++			if ( ( rc = asn1_enter ( &base, type ) ) != 0 )
++				return rc;
++			if ( ( base.len != 8 ) && ( base.len != 32 ) ) {
++				DBGC ( cert, "X509 %p has invalid iPAddress "
++				       "constraint length %zd\n",
++				       cert, base.len );
++				return -EINVAL;
++			}
 +			break;
 +		default:
 +			DBGC ( cert, "X509 %p has name constraint of "
 +			       "unsupported type %#02x\n", cert, type );
 +			return -ENOTSUP_CONSTRAINT;
 +		}
-+		asn1_skip_any ( &subtree );
++		if ( ( rc = asn1_skip_any ( &subtree ) ) != 0 )
++			return rc;
 +
 +		/* Reject minimum and maximum.  RFC 5280 section 4.2.1.10
 +		 * requires minimum to be absent (it defaults to zero) and
@@ -79,6 +104,8 @@ index 6a3fe423b..f16e689ca 100644
 +			       "minimum and/or maximum\n", cert );
 +			return -ENOTSUP_CONSTRAINT;
 +		}
++		if ( ( rc = asn1_skip_any ( &list ) ) != 0 )
++			return rc;
 +	}
 +
 +	return 0;
@@ -96,6 +123,8 @@ index 6a3fe423b..f16e689ca 100644
 +	struct x509_name_constraints *constraints =
 +		&cert->extensions.name_constraints;
 +	struct asn1_cursor cursor;
++	int has_permitted = 0;
++	int has_excluded = 0;
 +	int rc;
 +
 +	/* Enter nameConstraints */
@@ -108,7 +137,8 @@ index 6a3fe423b..f16e689ca 100644
 +	}
 +
 +	/* Record permittedSubtrees, if present */
-+	if ( asn1_type ( &cursor ) == ASN1_EXPLICIT_TAG ( 0 ) ) {
++	if ( cursor.len &&
++	     ( asn1_type ( &cursor ) == ASN1_EXPLICIT_TAG ( 0 ) ) ) {
 +		memcpy ( &constraints->permitted, &cursor,
 +			 sizeof ( constraints->permitted ) );
 +		if ( ( rc = asn1_enter ( &constraints->permitted,
@@ -120,11 +150,14 @@ index 6a3fe423b..f16e689ca 100644
 +		if ( ( rc = x509_check_subtrees_supported
 +		       ( cert, &constraints->permitted ) ) != 0 )
 +			return rc;
-+		asn1_skip_any ( &cursor );
++		if ( ( rc = asn1_skip_any ( &cursor ) ) != 0 )
++			return rc;
++		has_permitted = 1;
 +	}
 +
 +	/* Record excludedSubtrees, if present */
-+	if ( asn1_type ( &cursor ) == ASN1_EXPLICIT_TAG ( 1 ) ) {
++	if ( cursor.len &&
++	     ( asn1_type ( &cursor ) == ASN1_EXPLICIT_TAG ( 1 ) ) ) {
 +		memcpy ( &constraints->excluded, &cursor,
 +			 sizeof ( constraints->excluded ) );
 +		if ( ( rc = asn1_enter ( &constraints->excluded,
@@ -136,6 +169,15 @@ index 6a3fe423b..f16e689ca 100644
 +		if ( ( rc = x509_check_subtrees_supported
 +		       ( cert, &constraints->excluded ) ) != 0 )
 +			return rc;
++		if ( ( rc = asn1_skip_any ( &cursor ) ) != 0 )
++			return rc;
++		has_excluded = 1;
++	}
++
++	if ( ( ! has_permitted && ! has_excluded ) || ( cursor.len != 0 ) ) {
++		DBGC ( cert, "X509 %p has malformed or unsupported "
++		       "nameConstraints\n", cert );
++		return -ENOTSUP_CONSTRAINT;
 +	}
 +
 +	constraints->present = 1;
@@ -147,7 +189,7 @@ index 6a3fe423b..f16e689ca 100644
  /** "id-ce-basicConstraints" object identifier */
  static uint8_t oid_ce_basic_constraints[] =
  	{ ASN1_OID_BASICCONSTRAINTS };
-@@ -783,6 +914,10 @@ static uint8_t oid_pe_authority_info_access[] =
+@@ -783,6 +956,10 @@ static uint8_t oid_pe_authority_info_access[] =
  static uint8_t oid_ce_subject_alt_name[] =
  	{ ASN1_OID_SUBJECTALTNAME };
  
@@ -158,7 +200,7 @@ index 6a3fe423b..f16e689ca 100644
  /** Supported certificate extensions */
  static struct x509_extension x509_extensions[] = {
  	{
-@@ -810,6 +945,11 @@ static struct x509_extension x509_extensions[] = {
+@@ -810,6 +987,11 @@ static struct x509_extension x509_extensions[] = {
  		.oid = ASN1_CURSOR ( oid_ce_subject_alt_name ),
  		.parse = x509_parse_subject_alt_name,
  	},
@@ -170,7 +212,7 @@ index 6a3fe423b..f16e689ca 100644
  };
  
  /**
-@@ -1590,6 +1730,311 @@ int x509_check_name ( struct x509_certificate *cert, const char *name ) {
+@@ -1590,6 +1772,357 @@ int x509_check_name ( struct x509_certificate *cert, const char *name ) {
  	return -EACCES_WRONG_NAME;
  }
  
@@ -204,6 +246,13 @@ index 6a3fe423b..f16e689ca 100644
 +	const char *constraint = base->data;
 +	size_t namelen = name->len;
 +	size_t baselen = base->len;
++
++	/* Embedded NUL bytes must never truncate name matching */
++	if ( ( ( namelen > 0 ) &&
++	       ( memchr ( dnsname, '\0', namelen ) != NULL ) ) ||
++	     ( ( baselen > 0 ) &&
++	       ( memchr ( constraint, '\0', baselen ) != NULL ) ) )
++		return -EINVAL;
 +
 +	/* An empty constraint matches every name of this type */
 +	if ( baselen == 0 )
@@ -256,8 +305,9 @@ index 6a3fe423b..f16e689ca 100644
 +	size_t len = name->len;
 +	unsigned int i;
 +
-+	/* Reject anything that is not an address plus a mask */
-+	if ( base->len != ( 2 * len ) )
++	/* Reject anything that is not an IPv4 or IPv6 address plus mask */
++	if ( ( ( len != 4 ) && ( len != 16 ) ) ||
++	     ( base->len != ( 2 * len ) ) )
 +		return -ENOENT;
 +	netmask = ( network + len );
 +
@@ -297,15 +347,18 @@ index 6a3fe423b..f16e689ca 100644
 +	int rc;
 +
 +	memcpy ( &list, subtrees, sizeof ( list ) );
-+	for ( ; list.len ; asn1_skip_any ( &list ) ) {
++	while ( list.len ) {
 +
 +		/* Enter GeneralSubtree and extract the base name */
 +		memcpy ( &subtree, &list, sizeof ( subtree ) );
 +		if ( ( rc = asn1_enter ( &subtree, ASN1_SEQUENCE ) ) != 0 )
 +			return rc;
 +		memcpy ( &base, &subtree, sizeof ( base ) );
-+		if ( asn1_type ( &base ) != type )
++		if ( asn1_type ( &base ) != type ) {
++			if ( ( rc = asn1_skip_any ( &list ) ) != 0 )
++				return rc;
 +			continue;
++		}
 +		if ( ( rc = asn1_enter_any ( &base ) ) != 0 )
 +			return rc;
 +
@@ -326,8 +379,13 @@ index 6a3fe423b..f16e689ca 100644
 +			/* Refused at parse time; unreachable here */
 +			return -ENOTSUP_CONSTRAINT;
 +		}
-+		if ( rc == 0 )
++		if ( rc == 0 ) {
 +			result = X509_NC_MATCH;
++		} else if ( rc != -ENOENT ) {
++			return rc;
++		}
++		if ( ( rc = asn1_skip_any ( &list ) ) != 0 )
++			return rc;
 +	}
 +
 +	return result;
@@ -360,12 +418,16 @@ index 6a3fe423b..f16e689ca 100644
 +	 */
 +	memcpy ( &alt_name, &cert->extensions.alt_name.names,
 +		 sizeof ( alt_name ) );
-+	for ( ; alt_name.len ; asn1_skip_any ( &alt_name ) ) {
++	while ( alt_name.len ) {
 +
 +		memcpy ( &name, &alt_name, sizeof ( name ) );
 +		type = asn1_type ( &name );
 +		if ( ( rc = asn1_enter_any ( &name ) ) != 0 )
 +			return rc;
++
++		if ( ( type == X509_GENERAL_NAME_DNS ) && ( name.len > 0 ) &&
++		     ( memchr ( name.data, '\0', name.len ) != NULL ) )
++			return -EACCES_NAME_CONSTRAINT;
 +
 +		/* Any match against an excluded subtree is fatal */
 +		if ( constraints->excluded.len ) {
@@ -396,6 +458,8 @@ index 6a3fe423b..f16e689ca 100644
 +				return -EACCES_NAME_CONSTRAINT;
 +			}
 +		}
++		if ( ( rc = asn1_skip_any ( &alt_name ) ) != 0 )
++			return rc;
 +	}
 +
 +	/* Constrain the commonName of an end entity that has no
@@ -414,25 +478,49 @@ index 6a3fe423b..f16e689ca 100644
 +	 * the subjectAltName is authoritative and has already been checked
 +	 * above -- and only to end entities, since a CA's commonName is a
 +	 * label rather than a host name and constraining it would break
-+	 * every chain.  OpenSSL applies a broader version of the same
-+	 * check; this is the subset that cannot reject a certificate whose
-+	 * commonName was never going to be used as a name.
++	 * every chain.  Both excluded and permitted subtrees apply so an
++	 * excluded-only or mixed constraint cannot be bypassed via CN.
 +	 */
-+	if ( constraints->permitted.len &&
-+	     ( cert->extensions.alt_name.names.len == 0 ) &&
++	if ( ( cert->extensions.alt_name.names.len == 0 ) &&
 +	     ( ! cert->extensions.basic.ca ) ) {
 +
-+		rc = x509_check_subtrees ( cert, &cert->subject.common_name,
-+					   X509_GENERAL_NAME_DNS,
-+					   &constraints->permitted );
-+		if ( rc < 0 )
-+			return rc;
-+		if ( rc == X509_NC_MISMATCH ) {
-+			DBGC ( cert, "X509 %p \"%s\" ",
-+			       cert, x509_name ( cert ) );
-+			DBGC ( cert, "commonName matches no permitted subtree "
-+			       "of %p \"%s\"\n", ca, x509_name ( ca ) );
++		if ( ( cert->subject.common_name.len > 0 ) &&
++		     ( memchr ( cert->subject.common_name.data, '\0',
++				cert->subject.common_name.len ) != NULL ) )
 +			return -EACCES_NAME_CONSTRAINT;
++
++		if ( constraints->excluded.len ) {
++			rc = x509_check_subtrees ( cert,
++						   &cert->subject.common_name,
++						   X509_GENERAL_NAME_DNS,
++						   &constraints->excluded );
++			if ( rc < 0 )
++				return rc;
++			if ( rc == X509_NC_MATCH ) {
++				DBGC ( cert, "X509 %p \"%s\" ",
++				       cert, x509_name ( cert ) );
++				DBGC ( cert, "commonName matches excluded "
++				       "subtree of %p \"%s\"\n",
++				       ca, x509_name ( ca ) );
++				return -EACCES_NAME_CONSTRAINT;
++			}
++		}
++
++		if ( constraints->permitted.len ) {
++			rc = x509_check_subtrees ( cert,
++						   &cert->subject.common_name,
++						   X509_GENERAL_NAME_DNS,
++						   &constraints->permitted );
++			if ( rc < 0 )
++				return rc;
++			if ( rc == X509_NC_MISMATCH ) {
++				DBGC ( cert, "X509 %p \"%s\" ",
++				       cert, x509_name ( cert ) );
++				DBGC ( cert, "commonName matches no permitted "
++				       "subtree of %p \"%s\"\n",
++				       ca, x509_name ( ca ) );
++				return -EACCES_NAME_CONSTRAINT;
++			}
 +		}
 +	}
 +
@@ -482,7 +570,7 @@ index 6a3fe423b..f16e689ca 100644
  /**
   * Free X.509 certificate chain
   *
-@@ -1908,6 +2353,7 @@ int x509_auto_append ( struct x509_chain *chain, struct x509_chain *store ) {
+@@ -1908,6 +2441,7 @@ int x509_auto_append ( struct x509_chain *chain, struct x509_chain *store ) {
  int x509_validate_chain ( struct x509_chain *chain, time_t time,
  			  struct x509_chain *store, struct x509_root *root ) {
  	struct x509_certificate *issuer = NULL;
@@ -490,7 +578,7 @@ index 6a3fe423b..f16e689ca 100644
  	struct x509_link *link;
  	int rc;
  
-@@ -1926,6 +2372,9 @@ int x509_validate_chain ( struct x509_chain *chain, time_t time,
+@@ -1926,6 +2460,9 @@ int x509_validate_chain ( struct x509_chain *chain, time_t time,
  					    root ) ) != 0 )
  			continue;
  
@@ -500,7 +588,7 @@ index 6a3fe423b..f16e689ca 100644
  		/* Work back up to start of chain, performing pairwise
  		 * validation.
  		 */
-@@ -1940,6 +2389,11 @@ int x509_validate_chain ( struct x509_chain *chain, time_t time,
+@@ -1940,6 +2477,11 @@ int x509_validate_chain ( struct x509_chain *chain, time_t time,
  			issuer = link->cert;
  		}
  
@@ -513,7 +601,7 @@ index 6a3fe423b..f16e689ca 100644
  	}
  
 diff --git a/src/include/ipxe/asn1.h b/src/include/ipxe/asn1.h
-index c5dcccb99..85febd264 100644
+index c5dcccb..85febd2 100644
 --- a/src/include/ipxe/asn1.h
 +++ b/src/include/ipxe/asn1.h
 @@ -338,6 +338,11 @@ struct asn1_builder_header {
@@ -529,7 +617,7 @@ index c5dcccb99..85febd264 100644
  #define ASN1_OID_CODESIGNING					\
  	ASN1_OID_INITIAL ( 1, 3 ), ASN1_OID_SINGLE ( 6 ),	\
 diff --git a/src/include/ipxe/x509.h b/src/include/ipxe/x509.h
-index 360e2b19a..4b0278a14 100644
+index 360e2b1..4b0278a 100644
 --- a/src/include/ipxe/x509.h
 +++ b/src/include/ipxe/x509.h
 @@ -148,11 +148,28 @@ struct x509_subject_alt_name {
@@ -571,7 +659,7 @@ index 360e2b19a..4b0278a14 100644
  
  /** A link in an X.509 certificate chain */
 diff --git a/src/tests/x509_test.c b/src/tests/x509_test.c
-index 1a8adc55e..60e0a5e29 100644
+index 1a8adc5..60e0a5e 100644
 --- a/src/tests/x509_test.c
 +++ b/src/tests/x509_test.c
 @@ -946,6 +946,1600 @@ static struct x509_root dummy_root = {

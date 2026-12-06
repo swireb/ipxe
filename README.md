@@ -34,6 +34,9 @@ autoexec.ipxe
 buildipxe.sh
 # Pinned upstream signed binaries: republished, not built
 secureboot/
+# Upstream v2.0.0 patches and regression checks
+patches/
+tests/
 ```
 
 - The BIOS and EFI source trees are near-identical, because most of what differs between them sits inside platform guards and is inert in the other tree.
@@ -207,3 +210,12 @@ buildipxe.sh
 ## Licence
 
 - iPXE is GPLv2 (with a UBDL option); see upstream. The FOG-specific files here are GPLv3, matching fogproject.
+
+## Upstream patches and audit checks
+
+- The patches directory carries two patches applied onto the pinned upstream tag during build: X.509 Name Constraints enforcement (including embedded NUL rejection, empty/trailing ASN.1 bounds, IPv4/IPv6 length guards, and excluded/permitted CommonName checks) and direct EFI global variable lookup with bounded store iteration (upstream PR #8).
+- Local script, patch, and baseline regressions live in the tests script below.
+
+```shell
+bash tests/ipxe_audit_2026_12_06_regression.sh
+```

@@ -22,6 +22,7 @@
 # Keep this in step with src/ipxescript, the script the BIOS binaries embed:
 # the two must behave identically, or which platform a site booted becomes a
 # variable in every bug report. Refs GH-957.
+clear rootpxe-linux-local
 echo Checking net0 for DHCP...
 isset ${net0/mac} && ifopen net0 && dhcp net0 || goto dhcpnet1
 echo Received DHCP answer on interface net0 && goto proxycheck
@@ -56,6 +57,11 @@ isset ${next-server} && goto netboot || goto setserv
 echo -n Please enter tftp server: && read next-server && goto netboot || goto setserv
 
 :chainloadfailed
+isset ${rootpxe-linux-local} && goto linux_local || goto chainloadprompt
+:linux_local
+clear rootpxe-linux-local
+exit 1
+:chainloadprompt
 prompt --key s --timeout 10000 Chainloading failed, hit 's' for the iPXE shell; reboot in 10 seconds && shell || reboot
 
 :netboot

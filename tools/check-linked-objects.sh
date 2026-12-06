@@ -94,17 +94,28 @@ TARGETS=(
 # once per symbol that dragged it in, and the ordering is link order, which is
 # noise for our purposes.
 extract() {
-    grep -oE "blib\.a\([a-z0-9_]+\.o\)" "$1" \
+    (grep -oE "blib\.a\([a-z0-9_]+\.o\)" "$1" || true) \
         | sed 's/^blib\.a(\(.*\))$/\1/' \
         | sort -u
 }
 
-mode="${1:-check}"
-[[ $mode == "--update" ]] && mode="update"
+case "${1:-}" in
+    ""|check) mode="check" ;;
+    --update) mode="update" ;;
+    *)
+        echo "Usage: $0 [check|--update]" >&2
+        exit 2
+        ;;
+esac
 
 mkdir -p "$BASELINEDIR"
 missing=0
 failed=0
+current=""
+cleanup() {
+    [[ -n ${current:-} ]] && rm -f -- "$current" || true
+}
+trap cleanup EXIT
 
 for entry in "${TARGETS[@]}"; do
     name="${entry%%:*}"
@@ -151,11 +162,17 @@ for entry in "${TARGETS[@]}"; do
         echo "CHANGED  $name"
         # -/+ rather than a unified diff: the interesting information is only
         # ever which objects came and went, and a hunk header helps nobody.
-        diff "$baseline" "$current" | grep -E "^[<>]" \
+        diff_rc=0
+        diff_out=$(diff "$baseline" "$current") || diff_rc=$?
+        if [[ $diff_rc -gt 1 ]]; then
+            exit "$diff_rc"
+        fi
+        (grep -E "^[<>]" <<<"$diff_out" || true) \
             | sed 's/^</  - removed: /; s/^>/  + added:   /'
         failed=1
     fi
-    rm -f "$current"
+    rm -f -- "$current"
+    current=""
 done
 
 if [[ $missing -eq 1 ]]; then

@@ -47,3 +47,7 @@ MM_AA64_SHA256="5cf640f269acd0a4af07ec2fa4633f8bc8486d411fa73659f9d057c3f75152ce
 # rather than ship and strand anyone on 2023-only firmware.
 SHIM_SIGNER_2011="CN=Microsoft Corporation UEFI CA 2011"
 SHIM_SIGNER_2023="CN=Microsoft UEFI CA 2023"
+
+# Signer of mmx64.efi and mmaa64.efi shipped alongside shim.
+MM_SIGNER_SUBJECT="CN=iPXE Secure Boot Code Signing G2A"
+MM_SIGNER_ISSUER="CN=iPXE Secure Boot Intermediate G1A"

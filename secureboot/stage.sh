@@ -72,7 +72,8 @@ IPXE_BASE="https://github.com/ipxe/ipxe/releases/download/${IPXE_RELEASE}"
 fetch() {  # fetch <url> <dest> <expected-sha256>
     local url="$1" dest="$2" want="$3" got
     echo "  fetch $(basename "$dest")"
-    curl -fsSL --retry 3 --retry-delay 2 -o "$dest" "$url"
+    curl -fsSL --proto =https --tlsv1.2 --connect-timeout 15 --max-time 120 \
+        --retry 3 --retry-delay 2 -o "$dest" "$url"
     got="$(sha256sum "$dest" | cut -d' ' -f1)"
     if [[ $got != "$want" ]]; then
         echo "stage.sh: sha256 mismatch for $url" >&2
@@ -113,13 +114,24 @@ fetch "${SHIM_BASE}/mmx64.efi"         "$work/mmx64.efi"         "$MM_X64_SHA256
 fetch "${SHIM_BASE}/mmaa64.efi"        "$work/mmaa64.efi"        "$MM_AA64_SHA256"
 fetch "${IPXE_BASE}/ipxeboot.tar.gz"   "$work/ipxeboot.tar.gz"   "$IPXEBOOT_SHA256"
 
-tar xzf "$work/ipxeboot.tar.gz" -C "$work" \
+tar xzf "$work/ipxeboot.tar.gz" --no-same-owner -C "$work" \
     ipxeboot/x86_64-sb/snponly.efi ipxeboot/x86_64-sb/ipxe.efi \
     ipxeboot/arm64-sb/snponly.efi  ipxeboot/arm64-sb/ipxe.efi
+
+for extracted in \
+    ipxeboot/x86_64-sb/snponly.efi ipxeboot/x86_64-sb/ipxe.efi \
+    ipxeboot/arm64-sb/snponly.efi  ipxeboot/arm64-sb/ipxe.efi; do
+    if [[ ! -f "$work/$extracted" || -L "$work/$extracted" ]]; then
+        echo "stage.sh: extracted member is missing or not a regular file: $extracted" >&2
+        exit 1
+    fi
+done
 
 echo "Verifying signers"
 assert_signer "$work/ipxe-shimx64.efi"  "$SHIM_SIGNER_2011" "$SHIM_SIGNER_2023"
 assert_signer "$work/ipxe-shimaa64.efi" "$SHIM_SIGNER_2011" "$SHIM_SIGNER_2023"
+assert_signer "$work/mmx64.efi"         "$MM_SIGNER_SUBJECT" "$MM_SIGNER_ISSUER"
+assert_signer "$work/mmaa64.efi"        "$MM_SIGNER_SUBJECT" "$MM_SIGNER_ISSUER"
 assert_signer "$work/ipxeboot/x86_64-sb/snponly.efi" \
     "$IPXE_SIGNER_SUBJECT" "$IPXE_SIGNER_ISSUER"
 assert_signer "$work/ipxeboot/x86_64-sb/ipxe.efi" \
@@ -208,6 +220,7 @@ install -m 0644 "$repo/autoexec.ipxe" "$out/secureboot/arm64-efi/autoexec.ipxe"
     echo "#   shim     ${SHIM_SIGNER_2011}"
     echo "#   shim     ${SHIM_SIGNER_2023}"
     echo "#   loaders  ${IPXE_SIGNER_SUBJECT}"
+    echo "#   mokmgr   ${MM_SIGNER_SUBJECT}"
     echo "#"
     echo "# autoexec.ipxe is FOG's own, from this repo, not upstream."
 } > "$out/secureboot/MANIFEST"

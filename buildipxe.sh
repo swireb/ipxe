@@ -13,15 +13,34 @@
 # as release assets and only HTTPS-with-your-own-CA installs need to run this
 # script at all. See FOGProject/fogproject#959.
 #
+set -euo pipefail
+
 # GH-850: runnable standalone, so resolve the base path from the pointer the
 # installer wrote rather than assuming /opt/fog. An explicit cert argument
 # still wins.
-[[ -z $fogprogramdir && -r /etc/fog/fog.conf ]] && . /etc/fog/fog.conf
-[[ -z $fogprogramdir ]] && fogprogramdir="/opt/fog"
-if [[ -r $1 ]]; then
-  cert=$1
-elif [[ -r ${fogprogramdir%/}/snapins/ssl/CA/.fogCA.pem ]]; then
-  cert="${fogprogramdir%/}/snapins/ssl/CA/.fogCA.pem"
+fogprogramdir="${fogprogramdir:-}"
+if [[ -z $fogprogramdir && -r /etc/fog/fog.conf ]]; then
+  # shellcheck disable=SC1091
+  . /etc/fog/fog.conf
+fi
+[[ -z ${fogprogramdir:-} ]] && fogprogramdir="/opt/fog"
+cert=""
+if [[ -n ${1:-} ]]; then
+  if [[ ! -r $1 ]]; then
+    echo "ERROR: CA certificate is not readable: $1" >&2
+    exit 2
+  fi
+  cert="$1"
+else
+  for candidate in \
+    "${fogprogramdir%/}/pki/root/ca/.fogCA.pem" \
+    "/etc/fog/pki/root/ca/.fogCA.pem" \
+    "${fogprogramdir%/}/snapins/ssl/CA/.fogCA.pem"; do
+    if [[ -r $candidate ]]; then
+      cert="$candidate"
+      break
+    fi
+  done
 fi
 
 # NO_WERROR=1: iPXE builds with -Werror, and newer compilers keep finding new
@@ -30,7 +49,7 @@ fi
 # toolchain-vs-upstream problem, not a FOG one, and it stopped -S/--force-https
 # installs building iPXE at all. The knob is upstream's own; FOG simply never
 # passed it. Refs GH-955.
-BUILDOPTS="CERT=${cert} TRUST=${cert} NO_WERROR=1"
+BUILDOPTS=("CERT=${cert}" "TRUST=${cert}" "NO_WERROR=1")
 IPXEGIT="https://github.com/ipxe/ipxe"
 # Pinned to a release tag rather than tracking master. Building from whatever
 # upstream pushed that morning means two people running this script on the same
@@ -71,7 +90,7 @@ apply_fog_patches() {
   local repo="$1" p
   [[ -d ${FOGDIR}/patches ]] || return 0
   shopt -s nullglob
-  for p in ${FOGDIR}/patches/*.patch; do
+  for p in "${FOGDIR}"/patches/*.patch; do
     echo "Applying $(basename "$p") to $(basename "$repo")..."
     git -C "$repo" apply "$p" || {
       echo "ERROR: $(basename "$p") does not apply to ${IPXEVER}." >&2
@@ -82,26 +101,34 @@ apply_fog_patches() {
   shopt -u nullglob
 }
 
+prepare_ipxe_tree() {
+  local repo="$1" checkout_exit="$2"
+  if [[ -d $repo ]]; then
+    cd "$repo"
+    git clean -fd
+    git reset --hard
+    # fetch+checkout rather than pull: an existing clone from before the pin is
+    # sitting on master, and pull would just advance it. Reuse local pinned tag
+    # automatically for offline builds unless IPXE_FORCE_FETCH=1 is set.
+    if [[ ${IPXE_FORCE_FETCH:-0} == 1 ]] || ! git rev-parse -q --verify "refs/tags/${IPXEVER}^{commit}" >/dev/null 2>&1; then
+      git fetch --tags --force "$IPXEGIT"
+    fi
+    git checkout -q "$IPXEVER" || exit "$checkout_exit"
+    cd src/
+    # make sure this is being re-compiled in case the CA has changed!
+    touch crypto/rootcert.c
+  else
+    git clone --branch "$IPXEVER" "$IPXEGIT" "$repo"
+    cd "$repo/src/"
+  fi
+  apply_fog_patches "$repo"
+}
+
 # The output tree is emitted in exactly fogproject's packages/tftp layout, so
 # the installer can copy it over its tftpdir unchanged.
-mkdir -p "$BASE" ${OUTDIR}/{10secdelay,i386-efi,arm64-efi}
+mkdir -p "$BASE" "${OUTDIR}"/{10secdelay,i386-efi,arm64-efi}
 
-if [[ -d ${BASE}/ipxe ]]; then
-  cd ${BASE}/ipxe
-  git clean -fd
-  git reset --hard
-  # fetch+checkout rather than pull: an existing clone from before the pin is
-  # sitting on master, and pull would just advance it.
-  git fetch --tags --force ${IPXEGIT}
-  git checkout -q ${IPXEVER} || exit 39
-  cd src/
-  # make sure this is being re-compiled in case the CA has changed!
-  touch crypto/rootcert.c
-else
-  git clone --branch ${IPXEVER} ${IPXEGIT} ${BASE}/ipxe
-  cd ${BASE}/ipxe/src/
-fi
-apply_fog_patches ${BASE}/ipxe
+prepare_ipxe_tree "${BASE}/ipxe" 39
 
 
 # Overlay this repository's headers and boot scripts onto the clone.
@@ -114,61 +141,45 @@ apply_fog_patches ${BASE}/ipxe
 # build mode, which excludes known-insecure drivers, back to the older scheme.
 # The clone already ships the right one. Refs GH-955.
 echo "Copy (overwrite) iPXE headers and scripts..."
-cp ${FOGDIR}/src/ipxescript .
-cp ${FOGDIR}/src/ipxescript10sec .
-cp ${FOGDIR}/src/config/general.h config/
-cp ${FOGDIR}/src/config/settings.h config/
-cp ${FOGDIR}/src/config/console.h config/
+cp "${FOGDIR}/src/ipxescript" .
+cp "${FOGDIR}/src/ipxescript10sec" .
+cp "${FOGDIR}/src/config/general.h" config/
+cp "${FOGDIR}/src/config/settings.h" config/
+cp "${FOGDIR}/src/config/console.h" config/
 # USB settings go in as an overlaid config/local/usb.h, which upstream's
 # config/usb.h includes last so our values win. This used to be a sed against
 # upstream's file; see src-efi/config/local/usb.h for why that had to go.
 mkdir -p config/local
-cp ${FOGDIR}/src/config/local/usb.h config/local/
+cp "${FOGDIR}/src/config/local/usb.h" config/local/
 
 # Build the files
-make -j$(nproc) EMBED=ipxescript bin/ipxe.iso bin/{undionly,ipxe,intel,realtek}.{,k,kk}pxe bin/ipxe.lkrn bin/ipxe.usb ${BUILDOPTS}
-[[ $? -eq 0 ]] || exit 40
+make -j"$(nproc)" EMBED=ipxescript bin/ipxe.iso bin/{undionly,ipxe,intel,realtek}.{,k,kk}pxe bin/ipxe.lkrn bin/ipxe.usb "${BUILDOPTS[@]}" || exit 40
 
 # Collect into the output tree
-cp bin/ipxe.iso bin/{undionly,ipxe,intel,realtek}.{,k,kk}pxe bin/ipxe.lkrn bin/ipxe.usb ${OUTDIR}/
-cp bin/ipxe.lkrn ${OUTDIR}/ipxe.krn
+cp bin/ipxe.iso bin/{undionly,ipxe,intel,realtek}.{,k,kk}pxe bin/ipxe.lkrn bin/ipxe.usb "${OUTDIR}/"
+cp bin/ipxe.lkrn "${OUTDIR}/ipxe.krn"
 
 # Build with 10 second delay
-make -j$(nproc) EMBED=ipxescript10sec bin/ipxe.iso bin/{undionly,ipxe,intel,realtek}.{,k,kk}pxe bin/ipxe.lkrn bin/ipxe.usb ${BUILDOPTS}
-[[ $? -eq 0 ]] || exit 48
+make -j"$(nproc)" EMBED=ipxescript10sec bin/ipxe.iso bin/{undionly,ipxe,intel,realtek}.{,k,kk}pxe bin/ipxe.lkrn bin/ipxe.usb "${BUILDOPTS[@]}" || exit 48
 
 # Collect into the output tree
-cp bin/ipxe.iso bin/{undionly,ipxe,intel,realtek}.{,k,kk}pxe bin/ipxe.lkrn bin/ipxe.usb ${OUTDIR}/10secdelay/
-cp bin/ipxe.lkrn ${OUTDIR}/10secdelay/ipxe.krn
+cp bin/ipxe.iso bin/{undionly,ipxe,intel,realtek}.{,k,kk}pxe bin/ipxe.lkrn bin/ipxe.usb "${OUTDIR}/10secdelay/"
+cp bin/ipxe.lkrn "${OUTDIR}/10secdelay/ipxe.krn"
 
 # Change to the efi layout
-if [[ -d ${BASE}/ipxe-efi ]]; then
-  cd ${BASE}/ipxe-efi/
-  git clean -fd
-  git reset --hard
-  # See the note on the BIOS tree above.
-  git fetch --tags --force ${IPXEGIT}
-  git checkout -q ${IPXEVER} || exit 79
-  cd src/
-  # make sure this is being re-compiled in case the CA has changed!
-  touch crypto/rootcert.c
-else
-  git clone --branch ${IPXEVER} ${IPXEGIT} ${BASE}/ipxe-efi
-  cd ${BASE}/ipxe-efi/src/
-fi
-apply_fog_patches ${BASE}/ipxe-efi
+prepare_ipxe_tree "${BASE}/ipxe-efi" 79
 
 # Overlay this repository's headers and boot scripts onto the clone.
 echo "Copy (overwrite) iPXE headers and scripts..."
-cp ${FOGDIR}/src-efi/config/general.h config/
-cp ${FOGDIR}/src-efi/config/settings.h config/
-cp ${FOGDIR}/src-efi/config/console.h config/
+cp "${FOGDIR}/src-efi/config/general.h" config/
+cp "${FOGDIR}/src-efi/config/settings.h" config/
+cp "${FOGDIR}/src-efi/config/console.h" config/
 # USB keyboard support. Overlaid rather than sed-patched into upstream's
 # config/usb.h -- v2.0.0 restructured that file and every sed pattern silently
 # stopped matching, which is what broke the keyboard on ipxe.efi. See
 # src-efi/config/local/usb.h.
 mkdir -p config/local
-cp ${FOGDIR}/src-efi/config/local/usb.h config/local/
+cp "${FOGDIR}/src-efi/config/local/usb.h" config/local/
 
 # Build the EFI binaries. One pass, no EMBED.
 #
@@ -208,21 +219,19 @@ cp ${FOGDIR}/src-efi/config/local/usb.h config/local/
 # to autoexec.ipxe rather than a second copy of every binary. 10secdelay/
 # keeps its BIOS files, which genuinely do need a separate build because BIOS
 # has no efi_autoexec_load() and therefore no script to edit.
-make -j$(nproc) bin-{i386,x86_64}-efi/{snp{,only},ipxe,intel,realtek}.efi ${BUILDOPTS}
-[[ $? -eq 0 ]] || exit 80
+make -j"$(nproc)" bin-{i386,x86_64}-efi/{snp{,only},ipxe,intel,realtek}.efi "${BUILDOPTS[@]}" || exit 80
 
-make -j$(nproc) CROSS_COMPILE=aarch64-linux-gnu- ARCH=arm64 bin-arm64-efi/{snp{,only},ipxe,intel,realtek}.efi ${BUILDOPTS}
-[[ $? -eq 0 ]] || exit 82
+make -j"$(nproc)" CROSS_COMPILE=aarch64-linux-gnu- ARCH=arm64 bin-arm64-efi/{snp{,only},ipxe,intel,realtek}.efi "${BUILDOPTS[@]}" || exit 82
 
 # Collect into the output tree
-cp bin-arm64-efi/{snp{,only},ipxe,intel,realtek}.efi ${OUTDIR}/arm64-efi/
-cp bin-i386-efi/{snp{,only},ipxe,intel,realtek}.efi ${OUTDIR}/i386-efi/
-cp bin-x86_64-efi/{snp{,only},ipxe,intel,realtek}.efi ${OUTDIR}/
+cp bin-arm64-efi/{snp{,only},ipxe,intel,realtek}.efi "${OUTDIR}/arm64-efi/"
+cp bin-i386-efi/{snp{,only},ipxe,intel,realtek}.efi "${OUTDIR}/i386-efi/"
+cp bin-x86_64-efi/{snp{,only},ipxe,intel,realtek}.efi "${OUTDIR}/"
 
 # One copy per directory holding an EFI binary. efi_autoexec_network() asks for
 # autoexec.ipxe relative to the binary's own URI first and only then retries at
 # the TFTP root, so a per-directory copy saves a failed request on every boot.
 # The installer hard-links these together afterwards so they cannot drift.
 for d in . i386-efi arm64-efi; do
-  cp ${FOGDIR}/autoexec.ipxe ${OUTDIR}/$d/
+  cp "${FOGDIR}/autoexec.ipxe" "${OUTDIR}/$d/"
 done

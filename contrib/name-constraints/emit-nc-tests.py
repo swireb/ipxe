@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Emit the name-constraint fixtures and assertions for iPXE's x509 self-test.
 
-Reads the DER produced by gen-nc-certs.sh and writes two C fragments that
-gen-patch.sh splices into src/tests/x509_test.c.
+Reads the DER produced by gen-nc-certs.sh from the target directory and writes
+the three C fragments (nc_defs.c.inc, nc_exec.c.inc, nc_puts.c.inc) there for
+inclusion in src/tests/x509_test.c.
 """
 import hashlib, pathlib, sys, textwrap
 
@@ -87,7 +88,7 @@ for cname, certs in CHAINS:
     args = ", ".join("&" + c for c in certs)
     defs.append(f"CHAIN ( {cname}, {args} );\n")
 
-pathlib.Path("nc_defs.c.inc").write_text("\n".join(defs))
+(OUT / "nc_defs.c.inc").write_text("\n".join(defs), encoding="utf-8")
 
 PASS = ["nc_chain", "nc_exact_chain", "nc_ip_chain", "nc_mail_chain",
         "nc_cn_chain", "nc_deep_chain"]
@@ -104,7 +105,7 @@ bad = "\n".join(f"\tx509_validate_chain_fail_ok ( &{c}, nctest_time,\n"
 puts = "\n".join(f"\tx509_put ( {n}_crt.cert );" for n in reversed(ORDER)
                  if n != "nc_unsup_ca")
 
-pathlib.Path("nc_exec.c.inc").write_text(f"""	/* Parse name constraint certificates.  The CA carrying a constraint
+(OUT / "nc_exec.c.inc").write_text(f"""	/* Parse name constraint certificates.  The CA carrying a constraint
 	 * that cannot be enforced must be refused outright: a critical
 	 * extension we do not understand may not simply be ignored.
 	 */
@@ -124,6 +125,6 @@ pathlib.Path("nc_exec.c.inc").write_text(f"""	/* Parse name constraint certifica
 	 */
 {bad}
 
-""")
-pathlib.Path("nc_puts.c.inc").write_text(puts + "\n")
+""", encoding="utf-8")
+(OUT / "nc_puts.c.inc").write_text(puts + "\n", encoding="utf-8")
 print("wrote nc_defs.c.inc, nc_exec.c.inc, nc_puts.c.inc")
