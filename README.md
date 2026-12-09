@@ -57,7 +57,7 @@ IPXEVER
 
 ## Building
 
-- Both arguments are optional; defaults are the FOG CA if one is present and the output directory below. Upstream clones land in the build directory.
+- Both arguments are optional; by default `buildipxe.sh` builds generic binaries without embedding a host CA (set `IPXE_AUTO_FOG_CA=1` to auto-detect a local `.fogCA.pem` when no certificate argument is supplied). Upstream clones land in the build directory.
 
 ```shell
 ./buildipxe.sh [cert] [outdir]
@@ -213,7 +213,7 @@ buildipxe.sh
 
 ## Upstream patches and audit checks
 
-- The patches directory carries two patches applied onto the pinned upstream tag during build: X.509 Name Constraints enforcement (including embedded NUL rejection, empty/trailing ASN.1 bounds, IPv4/IPv6 length guards, and excluded/permitted CommonName checks) and direct EFI global variable lookup with bounded store iteration (upstream PR #8).
+- The patches directory carries two patches applied onto the pinned upstream tag during build: X.509 Name Constraints enforcement (validated-issuer chain tracking across cached intermediates, wildcard vs. excluded subtree enforcement, embedded NUL rejection, empty/trailing ASN.1 bounds, IPv4/IPv6 length guards, and excluded/permitted CommonName checks) and direct EFI global variable lookup with bounded store iteration and empty-variable safety (upstream PR #8).
 - Local script, patch, and baseline regressions live in the tests script below.
 
 ```shell

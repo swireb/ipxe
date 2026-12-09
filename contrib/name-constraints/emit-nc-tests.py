@@ -33,14 +33,17 @@ DESCRIPTIONS = {
     "nc_leaf_cn":    "No subjectAltName; commonName within the permitted subtree",
     "nc_leaf_cn_bad":"No subjectAltName; commonName outside the permitted subtree",
     "nc_deep":       "Two levels below the constrained CA, within the subtree",
-    "nc_deep_bad":   "Two levels below the constrained CA, outside the subtree",
-    "nc_leaf_excl":  "Matches the permitted subtree but also the excluded one",
+    "nc_deep_bad":       "Two levels below the constrained CA, outside the subtree",
+    "nc_leaf_excl":      "Matches the permitted subtree but also the excluded one",
+    "nc_leaf_wild":      "Wildcard DNS:*.example.com within the permitted subtree",
+    "nc_leaf_wild_excl": "Wildcard DNS:*.example.com overlapping excluded DNS:bad.example.com",
 }
 
 ORDER = ["nc_root", "nc_ca", "nc_excl_ca", "nc_unsup_ca", "nc_subca",
          "nc_leaf", "nc_leaf_exact", "nc_leaf_bad", "nc_leaf_ip",
          "nc_leaf_ip_bad", "nc_leaf_ip6", "nc_leaf_mail", "nc_leaf_cn",
-         "nc_leaf_cn_bad", "nc_deep", "nc_deep_bad", "nc_leaf_excl"]
+         "nc_leaf_cn_bad", "nc_deep", "nc_deep_bad", "nc_leaf_excl",
+         "nc_leaf_wild", "nc_leaf_wild_excl"]
 
 defs = ["""/*
  * Name constraint test certificates.
@@ -83,6 +86,9 @@ CHAINS = [
     ("nc_deep_chain",    ["nc_deep_crt", "nc_subca_crt", "nc_ca_crt", "nc_root_crt"]),
     ("nc_deep_bad_chain",["nc_deep_bad_crt", "nc_subca_crt", "nc_ca_crt", "nc_root_crt"]),
     ("nc_excl_chain",    ["nc_leaf_excl_crt", "nc_excl_ca_crt", "nc_root_crt"]),
+    ("nc_wild_chain",    ["nc_leaf_wild_crt", "nc_ca_crt", "nc_root_crt"]),
+    ("nc_wild_excl_chain", ["nc_leaf_wild_excl_crt", "nc_excl_ca_crt", "nc_root_crt"]),
+    ("nc_cached_subca_bad_chain", ["nc_deep_bad_crt", "nc_subca_crt"]),
 ]
 for cname, certs in CHAINS:
     args = ", ".join("&" + c for c in certs)
@@ -91,9 +97,9 @@ for cname, certs in CHAINS:
 (OUT / "nc_defs.c.inc").write_text("\n".join(defs), encoding="utf-8")
 
 PASS = ["nc_chain", "nc_exact_chain", "nc_ip_chain", "nc_mail_chain",
-        "nc_cn_chain", "nc_deep_chain"]
+        "nc_cn_chain", "nc_deep_chain", "nc_wild_chain"]
 FAIL = ["nc_bad_chain", "nc_ip_bad_chain", "nc_ip6_chain", "nc_cn_bad_chain",
-        "nc_deep_bad_chain", "nc_excl_chain"]
+        "nc_deep_bad_chain", "nc_excl_chain", "nc_wild_excl_chain"]
 
 parse = "\n".join(f"\tx509_certificate_ok ( &{n}_crt );" for n in ORDER
                   if n != "nc_unsup_ca")
@@ -102,6 +108,7 @@ ok = "\n".join(f"\tx509_validate_chain_ok ( &{c}, nctest_time,\n"
                f"\t\t\t\t &empty_store, &nc_root );" for c in PASS)
 bad = "\n".join(f"\tx509_validate_chain_fail_ok ( &{c}, nctest_time,\n"
                 f"\t\t\t\t      &empty_store, &nc_root );" for c in FAIL)
+chain_puts = "\n".join(f"\tx509_chain_put ( {c}.chain );" for c, _ in reversed(CHAINS))
 puts = "\n".join(f"\tx509_put ( {n}_crt.cert );" for n in reversed(ORDER)
                  if n != "nc_unsup_ca")
 
@@ -125,6 +132,17 @@ puts = "\n".join(f"\tx509_put ( {n}_crt.cert );" for n in reversed(ORDER)
 	 */
 {bad}
 
+	/* Cached unconstrained intermediate CA must still enforce its
+	 * constrained parent CA across subsequent connections.
+	 */
+	x509_validate_chain_ok ( &nc_deep_chain, nctest_time,
+				 &empty_store, &nc_root );
+	ok ( x509_is_valid ( nc_subca_crt.cert, &nc_root ) );
+	x509_invalidate ( nc_deep_bad_crt.cert );
+	ok ( x509_validate_chain ( nc_cached_subca_bad_chain.chain,
+				   nctest_time, &empty_store, &nc_root ) != 0 );
+	ok ( ! x509_is_valid ( nc_deep_bad_crt.cert, &nc_root ) );
+
 """, encoding="utf-8")
-(OUT / "nc_puts.c.inc").write_text(puts + "\n", encoding="utf-8")
+(OUT / "nc_puts.c.inc").write_text(chain_puts + "\n" + puts + "\n", encoding="utf-8")
 print("wrote nc_defs.c.inc, nc_exec.c.inc, nc_puts.c.inc")

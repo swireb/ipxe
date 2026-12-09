@@ -1,5 +1,5 @@
 diff --git a/src/interface/efi/efi_settings.c b/src/interface/efi/efi_settings.c
-index 95fe2c0..6aecdcb 100644
+index 95fe2c0..652129b 100644
 --- a/src/interface/efi/efi_settings.c
 +++ b/src/interface/efi/efi_settings.c
 @@ -58,6 +58,15 @@ static int efivars_applies ( struct settings *settings __unused,
@@ -41,19 +41,23 @@ index 95fe2c0..6aecdcb 100644
  		/* Get next variable name */
  		efirc = rs->GetNextVariableName ( &size, buf, guid );
  		if ( efirc == EFI_BUFFER_TOO_SMALL ) {
-@@ -145,9 +163,20 @@ static int efivars_fetch ( struct settings *settings __unused,
+@@ -145,38 +163,53 @@ static int efivars_fetch ( struct settings *settings __unused,
  	/* Convert name to UCS-2 */
  	efi_snprintf ( wname, sizeof ( wname ), "%s", setting->name );
  
 -	/* Find variable GUID */
 -	if ( ( rc = efivars_find ( wname, &guid ) ) != 0 )
 -		goto err_find;
+-
+-	/* Get variable length */
 +	/* Try the global variable GUID first, which needs no walk of
 +	 * the variable store.  SecureBoot, SetupMode and the other
 +	 * UEFI-defined variables all live there.
 +	 */
 +	memcpy ( &guid, &efi_global_variable, sizeof ( guid ) );
-+	size = 0;
+ 	size = 0;
+-	if ( ( efirc = rs->GetVariable ( wname, &guid, &attrs, &size,
+-					 NULL ) != EFI_BUFFER_TOO_SMALL ) ) {
 +	efirc = rs->GetVariable ( wname, &guid, &attrs, &size, NULL );
 +	if ( ( efirc != EFI_BUFFER_TOO_SMALL ) &&
 +	     ( efirc != EFI_SUCCESS ) ) {
@@ -61,7 +65,66 @@ index 95fe2c0..6aecdcb 100644
 +		/* Find variable GUID */
 +		if ( ( rc = efivars_find ( wname, &guid ) ) != 0 )
 +			goto err_find;
++
++		/* Get variable length */
++		size = 0;
++		efirc = rs->GetVariable ( wname, &guid, &attrs, &size, NULL );
 +	}
++	if ( ( efirc != EFI_BUFFER_TOO_SMALL ) &&
++	     ( efirc != EFI_SUCCESS ) ) {
+ 		rc = -EEFI ( efirc );
+ 		DBGC ( &efivars, "EFIVARS %s:%ls could not get size: %s\n",
+ 		       efi_guid_ntoa ( &guid ), wname, strerror ( rc ) );
+ 		goto err_len;
+ 	}
  
- 	/* Get variable length */
- 	size = 0;
+-	/* Allocate temporary buffer, since GetVariable() is not
+-	 * guaranteed to return partial data for an underlength
+-	 * buffer.
++	/* Allocate temporary buffer only when the variable is non-empty,
++	 * since GetVariable() is not guaranteed to return partial data
++	 * for an underlength buffer and malloc(0) returns NULL.
+ 	 */
+-	buf = malloc ( size );
+-	if ( ! buf ) {
+-		rc = -ENOMEM;
+-		goto err_alloc;
+-	}
++	buf = NULL;
++	if ( size ) {
++		buf = malloc ( size );
++		if ( ! buf ) {
++			rc = -ENOMEM;
++			goto err_alloc;
++		}
+ 
+-	/* Get variable value */
+-	if ( ( efirc = rs->GetVariable ( wname, &guid, &attrs, &size,
+-					 buf ) ) != 0 ) {
+-		rc = -EEFI ( efirc );
+-		DBGC ( &efivars, "EFIVARS %s:%ls could not get %zd bytes: "
+-		       "%s\n", efi_guid_ntoa ( &guid ), wname,
+-		       ( ( size_t ) size ), strerror ( rc ) );
+-		goto err_get;
++		/* Get variable value */
++		if ( ( efirc = rs->GetVariable ( wname, &guid, &attrs, &size,
++						 buf ) ) != 0 ) {
++			rc = -EEFI ( efirc );
++			DBGC ( &efivars, "EFIVARS %s:%ls could not get %zd bytes: "
++			       "%s\n", efi_guid_ntoa ( &guid ), wname,
++			       ( ( size_t ) size ), strerror ( rc ) );
++			goto err_get;
++		}
+ 	}
+ 	DBGC ( &efivars, "EFIVARS %s:%ls:\n", efi_guid_ntoa ( &guid ), wname );
+ 	DBGC_HDA ( &efivars, 0, buf, size );
+@@ -184,7 +217,8 @@ static int efivars_fetch ( struct settings *settings __unused,
+ 	/* Return setting value */
+ 	if ( len > size )
+ 		len = size;
+-	memcpy ( data, buf, len );
++	if ( len )
++		memcpy ( data, buf, len );
+ 	if ( ! setting->type )
+ 		setting->type = &setting_type_hex;
+ 

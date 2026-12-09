@@ -15,28 +15,23 @@
 #
 set -euo pipefail
 
-# GH-850: runnable standalone, so resolve the base path from the pointer the
-# installer wrote rather than assuming /opt/fog. An explicit cert argument
-# still wins.
-fogprogramdir="${fogprogramdir:-}"
-if [[ -z $fogprogramdir && -r /etc/fog/fog.conf ]]; then
-  # shellcheck disable=SC1091
-  . /etc/fog/fog.conf
-fi
-[[ -z ${fogprogramdir:-} ]] && fogprogramdir="/opt/fog"
+# Build generic binaries by default so local host /etc/fog or /opt/fog CA
+# files cannot silently poison generic TFTP releases. Opt into FOG CA
+# auto-detection explicitly via IPXE_AUTO_FOG_CA=1 when no cert arg is passed.
+fogprogramdir="${fogprogramdir:-/opt/fog}"
 cert=""
 if [[ -n ${1:-} ]]; then
-  if [[ ! -r $1 ]]; then
-    echo "ERROR: CA certificate is not readable: $1" >&2
+  if [[ ! -f $1 || ! -r $1 ]]; then
+    echo "ERROR: CA certificate is not a readable regular file: $1" >&2
     exit 2
   fi
   cert="$1"
-else
+elif [[ $# -eq 0 && ${IPXE_AUTO_FOG_CA:-0} == 1 ]]; then
   for candidate in \
     "${fogprogramdir%/}/pki/root/ca/.fogCA.pem" \
     "/etc/fog/pki/root/ca/.fogCA.pem" \
     "${fogprogramdir%/}/snapins/ssl/CA/.fogCA.pem"; do
-    if [[ -r $candidate ]]; then
+    if [[ -f $candidate && -r $candidate ]]; then
       cert="$candidate"
       break
     fi

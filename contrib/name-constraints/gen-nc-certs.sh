@@ -131,6 +131,10 @@ mkcert nc_deep_bad   "evil.com"         "$LEAF
 subjectAltName = DNS:evil.com"                nc_subca
 mkcert nc_leaf_excl  "bad.example.com"  "$LEAF
 subjectAltName = DNS:bad.example.com"         nc_excl_ca
+mkcert nc_leaf_wild  "host.example.com" "$LEAF
+subjectAltName = DNS:*.example.com"           nc_ca
+mkcert nc_leaf_wild_excl "host.example.com" "$LEAF
+subjectAltName = DNS:*.example.com"           nc_excl_ca
 
 echo "generated in $OUT:"
 ls -1 *.der
